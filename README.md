@@ -2,7 +2,7 @@
 <p align="center"><strong>Настраиваемые лимиты памяти скриптов DayZ Server</strong></p>
 
 <p align="center">
-  <img alt="Релиз v4.0.0" src="https://img.shields.io/badge/релиз-v4.0.0-4c1?style=for-the-badge">
+  <img alt="Релиз v4.1.0" src="https://img.shields.io/badge/релиз-v4.1.0-4c1?style=for-the-badge">
   <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-0078D4?style=for-the-badge">
   <img alt="GRAFT ABI 7" src="https://img.shields.io/badge/GRAFT-ABI%207%20%2F%20layout%202-F07533?style=for-the-badge">
   <a href="LICENSE"><img alt="GPL-3.0-or-later" src="https://img.shields.io/badge/лицензия-GPL--3.0--or--later-007EC6?style=for-the-badge"></a>
@@ -17,12 +17,12 @@
 
 ## О плагине
 
-**AS_MemoryLimits** — серверный C++ плагин для [KR_GRAFTED](https://github.com/KRdayzmodding/KR_GRAFTED). Он увеличивает шесть лимитов памяти скриптов. Значения задаются в `MemoryLimits.ini`. Изменения применяются в памяти процесса; серверный EXE на диске остаётся исходным.
+**AS_MemoryLimits** — серверный C++ плагин для [KR_GRAFTED](https://github.com/KRdayzmodding/KR_GRAFTED). Он увеличивает шесть лимитов памяти скриптов и буфер препроцессора, в котором движок хранит имена из `#define`. Поддерживается DayZ Server **1.30.164423.89**. Значения задаются в `MemoryLimits.ini`. Изменения применяются в памяти процесса; серверный EXE на диске остаётся исходным.
 
 ## Установка
 
 1. Остановите сервер. Убедитесь, что [GRAFT](https://github.com/KRdayzmodding/KR_GRAFTED) уже установлен и другие патчи этих лимитов отключены.
-2. Скачайте `AS_MemoryLimits-v4.0.0-win-x64.zip` в разделе **Releases**. В ZIP находится каталог `grafted` с DLL и INI.
+2. Скачайте `AS_MemoryLimits-v4.1.0-win-x64.zip` в разделе **Releases**. В ZIP находится каталог `grafted` с DLL и INI.
 3. Скопируйте `grafted` из архива в корень сервера. При обновлении сохраните свой `MemoryLimits.ini`, если уже настроили его.
 4. Запустите сервер и проверьте журнал GRAFT.
 
@@ -37,7 +37,7 @@ DayZServer/
 
 ## Настройки
 
-Укажите все шесть значений в секции `[MemoryLimits]`. Единицы — MiB. Принимаются целые числа от исходного лимита до 1024. После изменения файла перезапустите сервер.
+Значения задаются в секции `[MemoryLimits]`. Единицы — MiB, у `DefinesKB` — KiB. Принимаются целые числа от исходного лимита до 1024. Шесть параметров `...MB` обязательны; если `DefinesKB` в файле нет, берётся значение из таблицы. После изменения файла перезапустите сервер.
 
 | Параметр | Исходный лимит | Значение в комплекте |
 | --- | ---: | ---: |
@@ -47,6 +47,9 @@ DayZServer/
 | `GameLibMB` | 2 | 16 |
 | `InitScriptMB` | 1 | 8 |
 | `EngineMB` | 8 | 32 |
+| `DefinesKB` | 8 | 64 |
+
+`DefinesKB` — буфер препроцессора Enforce Script. В нём лежат ключевые слова языка (около 2,7 KiB) и каждое уникальное имя из `#define` в скриптах всех модов. Оставшихся 5,5 KiB хватает примерно на 80–110 имён, а границу буфера движок не проверяет. Дефайны из `defines[]` в `config.cpp` сюда не попадают: их имена хранятся в буфере `EngineMB`.
 
 Это размеры отдельных буферов, а не общий лимит оперативной памяти сервера. Если INI отсутствует, плагин создаёт его со значениями из таблицы.
 
@@ -55,7 +58,7 @@ DayZServer/
 Ищите в журнале GRAFT строку:
 
 ```text
-[AS_MemoryLimits] all six limits applied; EXE on disk unchanged
+[AS_MemoryLimits] all limits applied; EXE on disk unchanged
 ```
 
 Предыдущие строки показывают старые и новые размеры. Если в журнале есть `[AS_MemoryLimits] FAILED`, проверьте указанную причину: версию EXE, настройки INI или конфликт с другим патчем.

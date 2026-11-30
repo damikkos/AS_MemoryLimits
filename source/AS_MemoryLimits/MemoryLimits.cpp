@@ -28,7 +28,7 @@ std::uint32_t parse_mb(std::wstring value, std::uint32_t minimum) {
     for (wchar_t c : value) {
         require(c >= L'0' && c <= L'9', "memory limits must be decimal integers");
         result = result * 10 + static_cast<unsigned>(c - L'0');
-        require(result <= 1024, "memory limit exceeds 1024 MiB");
+        require(result <= 1024, "memory limit exceeds 1024");
     }
     require(result >= minimum, "memory limit is below the vanilla minimum");
     return result;
@@ -58,7 +58,8 @@ Limits read_ini(const std::filesystem::path& path) {
     Limits result{};
     for (std::size_t i = 0; i < sites.size(); ++i) {
         wchar_t text[128]{};
-        const auto count = GetPrivateProfileStringW(L"MemoryLimits", sites[i].key, L"", text, 128, path.c_str());
+        const auto fallback = i < required_keys ? std::wstring() : std::to_wstring(sites[i].default_mb);
+        const auto count = GetPrivateProfileStringW(L"MemoryLimits", sites[i].key, fallback.c_str(), text, 128, path.c_str());
         require(count < 127, "INI value is too long");
         try {
             result[i] = parse_mb(text, sites[i].vanilla_mb);
@@ -72,7 +73,7 @@ Limits read_ini(const std::filesystem::path& path) {
 void verify_exe(const std::filesystem::path& path) {
     std::ifstream input(path, std::ios::binary | std::ios::ate);
     require(input.good(), "cannot open server EXE");
-    require(input.tellg() == static_cast<std::streamoff>(file_size), "unsupported server EXE size (expected DayZ Server 1.30.164289.70)");
+    require(input.tellg() == static_cast<std::streamoff>(file_size), "unsupported server EXE size (expected DayZ Server 1.30.164423.89)");
     std::vector<unsigned char> bytes(file_size);
     input.seekg(0);
     require(static_cast<bool>(input.read(reinterpret_cast<char*>(bytes.data()), bytes.size())), "cannot read server EXE");
@@ -117,10 +118,12 @@ void write_limits(std::span<unsigned char> image, const Limits& limits) {
     struct Page { unsigned char* at; DWORD previous; };
     std::vector<Page> pages;
     for (const auto& site : sites) {
-        auto address = reinterpret_cast<std::uintptr_t>(image.data() + site.rva + 4);
-        auto* at = reinterpret_cast<unsigned char*>(address - address % system.dwPageSize);
-        if (std::none_of(pages.begin(), pages.end(), [at](const auto& p) { return p.at == at; }))
-            pages.push_back({at, 0});
+        for (std::size_t byte : {std::size_t{0}, std::size_t{3}}) {
+            auto address = reinterpret_cast<std::uintptr_t>(image.data() + site.rva + site.imm + byte);
+            auto* at = reinterpret_cast<unsigned char*>(address - address % system.dwPageSize);
+            if (std::none_of(pages.begin(), pages.end(), [at](const auto& p) { return p.at == at; }))
+                pages.push_back({at, 0});
+        }
     }
     std::size_t protected_count = 0;
     for (; protected_count < pages.size(); ++protected_count) {
@@ -131,13 +134,13 @@ void write_limits(std::span<unsigned char> image, const Limits& limits) {
     bool flushed = false;
     if (writable) {
         for (std::size_t i = 0; i < sites.size(); ++i) {
-            const auto bytes = limits[i] * 1024u * 1024u;
-            std::memcpy(image.data() + sites[i].rva + 4, &bytes, sizeof(bytes));
+            const auto bytes = limits[i] * sites[i].unit;
+            std::memcpy(image.data() + sites[i].rva + sites[i].imm, &bytes, sizeof(bytes));
         }
         flushed = FlushInstructionCache(GetCurrentProcess(), image.data(), image.size()) != FALSE;
         if (!flushed) {
             for (const auto& site : sites)
-                std::memcpy(image.data() + site.rva + 4, site.original.data() + 4, 4);
+                std::memcpy(image.data() + site.rva + site.imm, site.original.data() + site.imm, 4);
             FlushInstructionCache(GetCurrentProcess(), image.data(), image.size());
         }
     }
@@ -164,8 +167,8 @@ void restore(std::span<unsigned char> image, const Limits& limits) {
     Limits vanilla{};
     for (std::size_t i = 0; i < sites.size(); ++i) {
         auto expected = sites[i].original;
-        const auto bytes = limits[i] * 1024u * 1024u;
-        std::memcpy(expected.data() + 4, &bytes, sizeof(bytes));
+        const auto bytes = limits[i] * sites[i].unit;
+        std::memcpy(expected.data() + sites[i].imm, &bytes, sizeof(bytes));
         require(std::memcmp(image.data() + sites[i].rva, expected.data(), expected.size()) == 0,
                 "rollback refused: patch changed by another writer");
         vanilla[i] = sites[i].vanilla_mb;

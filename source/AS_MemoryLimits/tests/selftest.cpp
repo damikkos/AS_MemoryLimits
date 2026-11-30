@@ -135,7 +135,7 @@ int wmain(int argc, wchar_t** argv) {
     assert(create_default_ini(ini));
     assert(!create_default_ini(ini));
     const auto defaults = read_ini(ini);
-    assert((defaults == Limits{64,64,64,16,8,32}));
+    assert((defaults == Limits{64,64,64,16,8,32,64}));
     assert(WritePrivateProfileStringW(L"MemoryLimits", L"WorldMB", L"-1", ini.c_str()));
     rejects([&] { read_ini(ini); });
     assert(WritePrivateProfileStringW(L"MemoryLimits", L"WorldMB", nullptr, ini.c_str()));
@@ -143,6 +143,12 @@ int wmain(int argc, wchar_t** argv) {
     assert(WritePrivateProfileStringW(L"MemoryLimits", L"WorldMB", L"96", ini.c_str()));
     assert(!create_default_ini(ini));
     assert(read_ini(ini)[1] == 96);
+    // An INI written by a release that knew only six keys keeps working.
+    assert(WritePrivateProfileStringW(L"MemoryLimits", L"DefinesKB", nullptr, ini.c_str()));
+    assert(read_ini(ini)[defines_site] == 64);
+    assert(WritePrivateProfileStringW(L"MemoryLimits", L"DefinesKB", L"7", ini.c_str()));
+    rejects([&] { read_ini(ini); });
+    assert(WritePrivateProfileStringW(L"MemoryLimits", L"DefinesKB", L"64", ini.c_str()));
     assert(WritePrivateProfileStringW(L"MemoryLimits", L"EngineMB", std::wstring(200, L'9').c_str(), ini.c_str()));
     rejects([&] { read_ini(ini); });
 
@@ -154,7 +160,7 @@ int wmain(int argc, wchar_t** argv) {
         std::filesystem::copy_file(argv[1], wrong_exe, std::filesystem::copy_options::overwrite_existing);
         {
             std::fstream changed(wrong_exe, std::ios::in | std::ios::out | std::ios::binary);
-            changed.seekp(0xa58e11); // World immediate in the audited 1.30.164289.70 EXE file.
+            changed.seekp(0xa56c51); // World immediate in the audited 1.30.164423.89 EXE file.
             const std::uint32_t world64 = 64u * 1024u * 1024u;
             changed.write(reinterpret_cast<const char*>(&world64), sizeof(world64));
         }
@@ -181,7 +187,7 @@ int wmain(int argc, wchar_t** argv) {
             assert(pointer == preferred_base + engine_vtable_rvas[i]);
         }
         assert(engine_vtable_rvas[7] == engine_allocator_rva);
-        std::cout << "Audited real server SHA-256, all six instruction sites, Engine RTTI and 11 virtual slots.\n";
+        std::cout << "Audited real server SHA-256, all seven instruction sites, Engine RTTI and 11 virtual slots.\n";
     } else {
         auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(data);
         dos->e_magic = IMAGE_DOS_SIGNATURE;
@@ -218,12 +224,12 @@ int wmain(int argc, wchar_t** argv) {
 
     DWORD ignored{};
     assert(VirtualProtect(data, image_size, PAGE_EXECUTE_READ, &ignored));
-    const Limits custom{64,256,96,4,2,32};
+    const Limits custom{64,256,96,4,2,32,16};
     memory_limits::apply(image, custom);
     auto expected = original;
     for (std::size_t i = 0; i < sites.size(); ++i) {
-        const auto bytes = custom[i] * 1024u * 1024u;
-        std::memcpy(expected.data() + sites[i].rva + 4, &bytes, sizeof(bytes));
+        const auto bytes = custom[i] * sites[i].unit;
+        std::memcpy(expected.data() + sites[i].rva + sites[i].imm, &bytes, sizeof(bytes));
         MEMORY_BASIC_INFORMATION info{};
         assert(VirtualQuery(data + sites[i].rva, &info, sizeof(info)));
         assert(info.Protect == PAGE_EXECUTE_READ);
@@ -237,5 +243,5 @@ int wmain(int argc, wchar_t** argv) {
     assert(std::filesystem::remove(ini));
     assert(std::filesystem::remove(wrong_exe));
     assert(std::filesystem::remove(temp));
-    std::cout << "PASS: INI, build guards, conflict rejection, six limits, exact writes, rollback, page protection, private Engine vtable and RTTI, primary observer, pointer preservation, alignment, capacity and concurrent allocations.\n";
+    std::cout << "PASS: INI, build guards, conflict rejection, seven limits, exact writes, rollback, page protection, private Engine vtable and RTTI, primary observer, pointer preservation, alignment, capacity and concurrent allocations.\n";
 }

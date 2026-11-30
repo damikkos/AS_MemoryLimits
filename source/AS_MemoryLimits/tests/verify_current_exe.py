@@ -65,19 +65,20 @@ def verify(exe):
     def executable(rva):
         return any(start <= rva < start + size and flags & 0x20000000 for start,size,_,flags in sections)
 
-    pattern = r'\{L"(\w+)", (\d+), (\d+), (0x[0-9a-f]+), \{([^}]+)\}\}'
+    pattern = r'\{L"(\w+)", (\d+), (\d+), (0x[0-9a-f]+), \{([^}]+)\}(?:, (\d+), (\d+))?\}'
     sites = re.findall(pattern, header)
-    require(len(sites) == 6, "Expected six sites")
+    require(len(sites) == 7, "Expected seven sites")
     report = []
-    for key, vanilla, default, rva_text, byte_text in sites:
+    for key, vanilla, default, rva_text, byte_text, imm_text, unit_text in sites:
         rva = int(rva_text, 16)
+        imm, unit = int(imm_text or 4), int(unit_text or 1024*1024)
         original = bytes(int(part,0) for part in byte_text.split(","))
         require(len(original) == 24 and read(rva,24) == original, key + ": original bytes mismatch")
         require(executable(rva), key + ": site is not executable")
-        require(original[:4] == bytes.fromhex("c7442420"), key + ": wrong opcode")
-        require(struct.unpack_from("<I", original, 4)[0] == int(vanilla)*1024*1024, key + ": wrong vanilla limit")
+        require(original[:imm] == bytes.fromhex("c7442420" if imm == 4 else "ba"), key + ": wrong opcode")
+        require(struct.unpack_from("<I", original, imm)[0] == int(vanilla)*unit, key + ": wrong vanilla limit")
         require(int(vanilla) <= int(default) <= 1024, key + ": invalid default")
-        entry = {"key":key,"rva":hex(rva),"immediate_file_offset":hex(file_offset(rva+4,4)),"vanilla_mb":int(vanilla),"default_mb":int(default)}
+        entry = {"key":key,"rva":hex(rva),"immediate_file_offset":hex(file_offset(rva+imm,4)),"vanilla":int(vanilla),"default":int(default),"unit_bytes":unit}
         if key in {"GameMB","WorldMB","MissionMB","GameLibMB"}:
             slot = rva + 22 + struct.unpack_from("<i",original,18)[0]
             name_rva = qword(slot) - base
@@ -102,17 +103,29 @@ def verify(exe):
     require(methods[7] == constant("engine_allocator_rva"), "Allocator slot mismatch")
     context = constant("engine_context_rva")
     # Constructor's observed store must resolve to the configured global pointer.
-    instruction = read(0x394f27,7)
+    instruction = read(0x395417,7)
     require(instruction[:3] == bytes.fromhex("4c8935"), "Engine context store changed")
-    require(0x394f27+7+struct.unpack_from("<i",instruction,3)[0] == context, "Wrong Engine global pointer")
+    require(0x395417+7+struct.unpack_from("<i",instruction,3)[0] == context, "Wrong Engine global pointer")
     # Static checks of the actual constructor/allocator field accesses used by EngineSpill.
     for rva, expected in {
-        0x395231:"49899698010000", 0x3a2a55:"418d5068", 0x3a2a8e:"488d4b40",
-        0x3a2a9d:"44887b2c", 0x3a2ad4:"488b43204889431044897328",
-        0x3a2ae3:"48894318", 0x3a2965:"38412c", 0x3a2972:"488d7940",
-        0x3a2988:"488b5e10", 0x3a298c:"4883c3074883e3f8", 0x3a2998:"48894610"
+        0x395721:"49899698010000", 0x3a2f45:"418d5068", 0x3a2f7e:"488d4b40",
+        0x3a2f8d:"44887b2c", 0x3a2fc4:"488b43204889431044897328",
+        0x3a2fd3:"48894318", 0x3a2e55:"38412c", 0x3a2e62:"488d7940",
+        0x3a2e78:"488b5e10", 0x3a2e7c:"4883c3074883e3f8", 0x3a2e88:"48894610"
     }.items():
         require(read(rva,len(bytes.fromhex(expected))) == bytes.fromhex(expected), "Engine layout opcode mismatch at " + hex(rva))
+    # Preprocessor buffer, all inside one function: lazy-init flag test, unsynchronized buffer from the factory
+    # whose field accesses are checked above (0x3a2f10), and the store of its result into the global pointer.
+    defines = next(int(s[3], 16) for s in sites if s[0] == "DefinesKB")
+    flag = defines - 0x2b
+    require(read(flag,2) == bytes.fromhex("803d") and
+            flag+7+struct.unpack("<i",read(flag+2,4))[0] == constant("preproc_ready_rva"), "Wrong preprocessor flag")
+    require(read(defines-3,3) == bytes.fromhex("4533c0"), "Preprocessor buffer is not unsynchronized")
+    require(read(defines+10,1) == bytes.fromhex("e8") and defines+15+struct.unpack("<i",read(defines+11,4))[0] == 0x3a2f10,
+            "Preprocessor buffer is not built by the static buffer factory")
+    store = defines + 0x21
+    require(read(store,3) == bytes.fromhex("488915") and
+            store+7+struct.unpack("<i",read(store+3,4))[0] == constant("preproc_pool_rva"), "Wrong preprocessor pointer")
     return {"verified":True,"scope":"static PE and source constants only","sha256":digest,"file_size":len(raw),
             "image_size":hex(image_size),"timestamp":hex(stamp),"sites":report,
             "engine_context_rva":hex(context),"engine_vtable_rva":hex(table),"engine_rtti_rva":hex(rtti),
