@@ -1,55 +1,70 @@
+// Sites are found by signature in the game image (any build: server, client, Diag) instead of a pinned EXE hash and
+// RVAs. EngineMB is an imm32 like the rest, written before the engine exists: graft 0.6.1 holds the exe entry until
+// plugins load.
 #pragma once
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
-#include <span>
 #include <string>
+#include <vector>
+
+#include "graft/scan.hpp"
 
 namespace memory_limits {
+namespace scan = graft::scan;
+
+inline constexpr std::uint32_t KiB = 1024, MiB = 1024 * 1024;
+
+// The table size is the imm32 of `mov dword [rsp+20h], imm` (or `mov edx, imm`) before the creator call. The vanilla
+// value is part of the signature: another build or an already patched site is "not found", never a blind write.
 struct Site {
     const wchar_t* key;
-    std::uint32_t vanilla_mb;   // in INI units, see `unit`
-    std::uint32_t default_mb;
-    std::size_t rva;
-    std::array<unsigned char, 24> original;
-    std::size_t imm = 4;                    // offset of the patched imm32 inside `original`
-    std::uint32_t unit = 1024u * 1024u;     // bytes per INI unit
+    std::uint32_t vanilla;  // INI units
+    std::uint32_t fallback; // INI key missing
+    std::uint32_t unit;     // bytes per INI unit
+    scan::pattern_view sig;
+    std::size_t imm;        // offset of the imm32 inside the signature
 };
 
-// shortcut: only audited Server 1.30.164423.89; audit a new EXE before adding a build.
-inline constexpr std::size_t file_size = 24929336;
-inline constexpr std::size_t image_size = 0x18da000;
-inline constexpr std::uint32_t timestamp = 0x6b0428e7;
-inline constexpr char server_sha256[] = "805f4f6361832a37f51d0a1a76ae19ebeaba67a6e8fcebc64846ac54b7c92b2a";
-inline constexpr std::size_t engine_context_rva = 0x16c6e68;
-inline constexpr std::size_t engine_vtable_rva = 0x10e3cf0;
-inline constexpr std::size_t engine_rtti_rva = 0x13c1920;
-inline constexpr std::size_t engine_allocator_rva = 0x3a2e40;
-inline constexpr std::array<std::size_t, 11> engine_vtable_rvas{
-    0x3a2da0,0x170360,0x15c870,0x3a3430,0x3a3340,0x3a30c0,0x3a3200,0x3a2e40,0x3a2ec0,0x3a3060,0x3a3030};
-// Preprocessor buffer (keywords and `#define` names): created lazily, same class as the Engine pool.
-inline constexpr std::size_t preproc_ready_rva = 0x16d4008;
-inline constexpr std::size_t preproc_pool_rva = 0x16d4020;
-// Keys after the first six fall back to their default, so an INI from an older release keeps working.
-inline constexpr std::size_t required_keys = 6;
+inline constexpr auto game_sig     = scan::sig<"C7 44 24 20 00 00 00 02 4C 8B CE 4C 8D 45 ?? 48 8B 15 ?? ?? ?? ?? E8">;
+inline constexpr auto world_sig    = scan::sig<"C7 44 24 20 00 00 00 02 4D 8B CE 4C 8D 45 ?? 48 8B 15 ?? ?? ?? ?? E8">;
+inline constexpr auto mission_sig  = scan::sig<"C7 44 24 20 00 00 00 02 4D 8B CF 4C 8D 45 ?? 48 8B 15 ?? ?? ?? ?? E8">;
+inline constexpr auto gamelib_sig  = scan::sig<"C7 44 24 20 00 00 20 00 4C 8B CF 4C 8D 45 ?? 48 8B 15 ?? ?? ?? ?? E8">;
+inline constexpr auto init_sig     = scan::sig<"C7 44 24 20 00 00 10 00 4D 8B CE 4C 8B C6 48 8D 54 24 60 48 8B 0D">;
+// mov edx,2000h; lea rcx,[rsp+48h]; call make; nop; mov rdx,[rax]; mov qword [rax],0; mov rcx,[rip+pool]; mov [rip+pool],rdx
+inline constexpr auto defines_sig  =
+    scan::sig<"BA 00 20 00 00 48 8D 4C 24 48 E8 ?? ?? ?? ?? 90 48 8B 10 48 C7 00 00 00 00 00 48 8B 0D [disp32] 48 89 15">;
+
+// mov dword [rsp+20h],800000h; mov r8,[r13|r12|r15]; call WinEngine factory — size of the engine string table
+// (enf::IStaticBuffer), the 5th argument; the constructor creates the table once. The modrm reg field must be r8:
+// InitScriptMB set to 8 MiB turns its own site into `...00 00 80 00 4D 8B CE` (mov r9, r14).
+inline constexpr auto engine_sig   = scan::sig<"C7 44 24 20 00 00 80 00 4D 8B 00&38">;
+
 inline constexpr std::array<Site, 7> sites{{
-    {L"GameMB", 32, 64, 0xa577e8, {0xc7,0x44,0x24,0x20,0x0,0x0,0x0,0x2,0x4c,0x8b,0xce,0x4c,0x8d,0x45,0xb7,0x48,0x8b,0x15,0x3a,0xff,0xbf,0x0,0xe8,0x2d}},
-    {L"WorldMB", 32, 64, 0xa5784d, {0xc7,0x44,0x24,0x20,0x0,0x0,0x0,0x2,0x4d,0x8b,0xce,0x4c,0x8d,0x45,0xa7,0x48,0x8b,0x15,0xdd,0xfe,0xbf,0x0,0xe8,0xc8}},
-    {L"MissionMB", 32, 64, 0xa578ae, {0xc7,0x44,0x24,0x20,0x0,0x0,0x0,0x2,0x4d,0x8b,0xcf,0x4c,0x8d,0x45,0x97,0x48,0x8b,0x15,0x84,0xfe,0xbf,0x0,0xe8,0x67}},
-    {L"GameLibMB", 2, 16, 0xa57782, {0xc7,0x44,0x24,0x20,0x0,0x0,0x20,0x0,0x4c,0x8b,0xcf,0x4c,0x8d,0x45,0xc7,0x48,0x8b,0x15,0x98,0xff,0xbf,0x0,0xe8,0x93}},
-    {L"InitScriptMB", 1, 8, 0xa5e6f7, {0xc7,0x44,0x24,0x20,0x0,0x0,0x10,0x0,0x4d,0x8b,0xce,0x4c,0x8b,0xc6,0x48,0x8d,0x54,0x24,0x60,0x48,0x8b,0xd,0x9f,0x87}},
-    {L"EngineMB", 8, 32, 0x9b5872, {0xc7,0x44,0x24,0x20,0x0,0x0,0x80,0x0,0x4d,0x8b,0x7,0xe8,0x1e,0x84,0x9d,0xff,0x48,0x85,0xc0,0x75,0x10,0x49,0xc7,0xc4}},
-    {L"DefinesKB", 8, 64, 0x3b45da, {0xba,0x0,0x20,0x0,0x0,0x48,0x8d,0x4c,0x24,0x48,0xe8,0x27,0xe9,0xfe,0xff,0x90,0x48,0x8b,0x10,0x48,0xc7,0x0,0x0,0x0}, 1, 1024},
+    {L"GameMB", 32, 64, MiB, game_sig, 4},
+    {L"WorldMB", 32, 64, MiB, world_sig, 4},
+    {L"MissionMB", 32, 64, MiB, mission_sig, 4},
+    {L"GameLibMB", 2, 16, MiB, gamelib_sig, 4},
+    {L"InitScriptMB", 1, 8, MiB, init_sig, 4},
+    {L"DefinesKB", 8, 64, KiB, defines_sig, 1},
+    {L"EngineMB", 8, 32, MiB, engine_sig, 4},
 }};
-inline constexpr std::size_t engine_site = 5, defines_site = 6;
-using Limits = std::array<std::uint32_t, sites.size()>;
+inline constexpr std::size_t defines_site = 5, engine_site = 6;
+
+// Preprocessor buffer global: `mov rcx,[rip+disp32]` of the DefinesKB signature ends at +33.
+inline std::uintptr_t defines_pool(const scan::found& at) { return at.site + 33 + at.value; }
+
+// The engine global: the factory called right after the EngineMB site stores the new engine with
+// `mov [rip+disp32],rsi; mov rax,rsi`. Not null at plugin load — the table already exists and the imm32 is too late.
+std::expected<std::uintptr_t, std::string> engine_global(const std::vector<scan::view>& image, const scan::found& at);
+
 std::string key_name(const Site& site);
-std::uint32_t parse_mb(std::wstring value, std::uint32_t minimum);
+std::uint32_t parse_mb(std::wstring value, std::uint32_t minimum); // throws on a bad value
 bool create_default_ini(const std::filesystem::path& path);
-Limits read_ini(const std::filesystem::path& path);
-void verify_exe(const std::filesystem::path& path);
-void validate_image(std::span<const unsigned char> image);
-void apply(std::span<unsigned char> image, const Limits& limits);
-void restore(std::span<unsigned char> image, const Limits& limits);
+std::expected<std::uint32_t, std::string> read_limit(const std::filesystem::path& ini, const Site& site);
+// Exactly one hit in the executable sections, otherwise the reason.
+std::expected<scan::found, std::string> locate(const std::vector<scan::view>& image, const Site& site);
+std::expected<void, std::string> write_imm(std::uintptr_t at, std::uint32_t value);
 } // namespace memory_limits
